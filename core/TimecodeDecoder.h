@@ -213,6 +213,8 @@ private:
     int    mkQuick_ = 0;                      // samples a quick start has been due
     double mkSPow_ = 0.0;                     // power of S, 120 Hz high-pass (3 ms)
     double mkHpB0_ = 1.0, mkHpB1_ = 0.0, mkHpA1_ = 0.0, mkHpA2_ = 0.0; // 120 Hz high-pass of S
+    double mkHpZB0_ = 1.0, mkHpZB1_ = 0.0, mkHpZA1_ = 0.0, mkHpZA2_ = 0.0; // 400 Hz high-pass of S for the zero crossings only
+    double mkHzx1_ = 0.0, mkHzx2_ = 0.0, mkHzy1_ = 0.0, mkHzy2_ = 0.0;
     double mkHx1_ = 0.0, mkHx2_ = 0.0, mkHy1_ = 0.0, mkHy2_ = 0.0;
     double mkLx1_ = 0.0, mkLx2_ = 0.0, mkLy1_ = 0.0, mkLy2_ = 0.0; // high-pass of S for the tracker
     double mkS_ = 0.0, mkM_ = 0.0;            // S and M of the current sample

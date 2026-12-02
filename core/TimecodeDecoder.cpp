@@ -142,6 +142,20 @@ void TimecodeDecoder::prepare (double sampleRate)
         mkHpA2_ = (1.0 - al) / a0;
     }
     {
+        // The zero crossings get their own 400 Hz high-pass: at 120 Hz the
+        // low-frequency component a hand puts on S in fast strokes biases
+        // the half-cycle lengths (4 and 8 samples alternating at 1.5x), the
+        // 30 % agreement the quick start needs collapses, and the frequency
+        // estimate behind mkBehind_ goes stale. mkSPow_ (carrier amplitude,
+        // hysteresis) keeps the 120 Hz signal.
+        const double w0 = kTwoPi * 400.0 / sr_, cw = std::cos (w0), al = std::sin (w0) / std::sqrt (2.0);
+        const double a0 = 1.0 + al;
+        mkHpZB0_ = (1.0 + cw) / 2.0 / a0;
+        mkHpZB1_ = -(1.0 + cw) / a0;
+        mkHpZA1_ = -2.0 * cw / a0;
+        mkHpZA2_ = (1.0 - al) / a0;
+    }
+    {
         // (1 + s T1) / (1 + s T2), bilinear
         const double K  = 2.0 * sr_;
         const double a0 = 1.0 + K * kRiaaT2;
@@ -938,9 +952,11 @@ void TimecodeDecoder::mk2FrontEnd (double& l0, double& r0) noexcept
     // gate opened on a turning record.
     {
         const double h = 0.1 * std::sqrt (2.0 * mkSPow_);
+        const double szz = mkHpZB0_ * s + mkHpZB1_ * mkHzx1_ + mkHpZB0_ * mkHzx2_ - mkHpZA1_ * mkHzy1_ - mkHpZA2_ * mkHzy2_;
+        mkHzx2_ = mkHzx1_; mkHzx1_ = s; mkHzy2_ = mkHzy1_; mkHzy1_ = szz;
         ++mkZcCount_;
         ++mkHalfCount_;
-        if (mkZcPos_ ? (sz < -h) : (sz > h))
+        if (mkZcPos_ ? (szz < -h) : (szz > h))
         {
             mkZcPos_ = ! mkZcPos_;
             mkHalf2_ = mkHalf1_;
