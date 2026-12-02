@@ -154,6 +154,7 @@ private:
     double relCorr_ = 0.0, relCorrTarget_ = 0.0; // slip corrections applied to posRel (slewed)
     double mkPendOffset_ = 0.0, mkPendDiff_ = 0.0; // a held Mk2 correction (see correct())
     double mkLastRevRel_ = 0.0;                    // relative position at the last revolution-sized correction
+    int    mkArmDir_ = 0;                        // direction of travel when the scope was armed
     bool   mkRevArmed_ = false;                    // a revolution correction has armed the scoped hold
     int    mkPendSamples_ = 0;                     // samples until the held correction applies
     double lastOpenSpeed_ = 0.0;            // |speed| while the carrier was last present

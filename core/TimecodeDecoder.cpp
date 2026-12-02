@@ -822,8 +822,16 @@ void TimecodeDecoder::correct (double offsetNew, double diff) noexcept
         // else applies at once, so a lone slip is never made to wait.
         const double relNow  = double (dirSign_) * X_ * 0.5 + relShift_;
         const double advance = relNow - mkLastRevRel_;
+        // The advance is only a displacement: a record that ran forward
+        // 1.2 revolutions and then reversed back to the +1 revolution
+        // position still satisfies it, while the candidate confirms
+        // mid-pull-back. The relative position must also be advancing
+        // right now (its rate is dirSign_ * V_ in either direction
+        // frame), which is the end-of-side signature: steady forward
+        // play through the repeated groove.
         const bool inScope = mkRevArmed_
-            && advance >= 0.85 * rev && advance <= 1.15 * rev;
+            && advance >= 0.85 * rev && advance <= 1.15 * rev
+            && double (dirSign_) * V_ > 0.0;
         if (inScope && std::abs (slip) > kJumpCycles * unit_ && std::abs (diff) < 0.5 * rev)
         {
             mkPendOffset_  = offsetNew;
