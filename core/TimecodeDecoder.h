@@ -108,6 +108,8 @@ private:
     void mk2FrontEnd (double& l0, double& r0) noexcept;
     double mk2Assist (double meas, double Xp, double residRaw, double weight, double residM) noexcept;
     void mk2Acquire() noexcept;
+    void mk2Confirm() noexcept;
+    void mk2QualityException() noexcept;
     void mk2Pulses() noexcept;
     void mk2Candidate() noexcept;
     void onTransition (int sign, double u, double rel, double absSpeed) noexcept;
@@ -252,6 +254,30 @@ private:
     double mkDMean_ = 0.0;                    // smoothed signed S-M phase difference (turns)
     int    mkBitsSinceBreak_ = 0;             // bits read since the last rejected transition
     int    mkAnchorPg_ = 0;                   // verified bits behind the current reading, counted from after that break
+    // Quality exception from S (issue #2, stage 2): a confirmation point is a
+    // verified LFSR reading that agreed with the output position while the
+    // residual was small and no correction was pending. From there the
+    // advances of the output position and of S's measured phase are both
+    // integrated; while their difference stays within tolerance and S stays
+    // measurable, quality keeps the value it had at the point instead of
+    // following the M-based residual, which a hand on the record raises
+    // even while the position tracks. Only the quality output changes: bit
+    // verification, anchoring and the lock logic keep the M-based values.
+    // S's phase is counted from the zero crossings of the high-passed S
+    // (mk2FrontEnd) with the half cycle in between interpolated: a held or
+    // dragged record gives crossings below the carrier band or none, so
+    // the estimate holds still instead of rotating on noise.
+    bool   mkExcOn_ = false;                  // the exception is in force
+    double mkExcDelta_ = 0.0;                 // integrated output advance - S advance (cycles)
+    double mkExcErr_ = 0.0;                   // lockErr_ at the confirmation point
+    double mkExcSCount_ = 0.0;                // S phase counted from its crossings (cycles)
+    int    mkExcDir_ = 0;                     // direction of the counted phase (record frame)
+    int    mkExcStale_ = 0;                   // samples since the last evaluated S crossing
+    int    mkExcHalfCount_ = 0;               // mkHalfCount_ last sample (crossing watch)
+    double mkExcPrevOut_ = 0.0;               // last output position (cycles, teleport watch)
+    double mkExcPrevOutC_ = 0.0;              // output position at the last evaluated crossing
+    double mkExcPrevCount_ = 0.0;             // counted S phase at the last evaluated crossing
+    bool   mkExcPrevOk_ = false;
     double kMkDelta_ = 0.0, kMkCorr_ = 0.0;   // one-pole coefficients (set in prepare)
 
     DecoderStatus status_;

@@ -80,6 +80,13 @@ constexpr double kMkBpQ          = 2.0;    // band-pass pair on S for the tracke
 constexpr double kMkCorrGate     = 0.9;    // blend only while the S and M measurements agree this well
 constexpr double kMkDNowMax      = 0.02;   // ... and their mean phase difference stays this small (turns): a persistent offset passes the cosine gate (0.06 turns -> cos 0.93) yet pulls the tracker
 constexpr double kMkCandTol      = 1.0;    // cycles: a reading claiming a different slip than the pending correction candidate restarts its confirmation count
+constexpr double kMkExcTol       = 1.5;    // cycles: output vs S advance difference the quality exception tolerates
+constexpr double kMkExcLeakSec   = 0.030;  // the difference leaks with this time constant: isolated spurious half cycles decay, a sustained divergence (a slip) accumulates
+constexpr double kMkExcErrMax    = 0.05;   // turns: lockErr_ at a confirmation point must be below this
+constexpr double kMkExcStep      = 1.0;    // cycles: an output step in one sample is a teleport, not motion
+constexpr double kMkExcStaleSec  = 0.5;    // seconds without an in-band S half cycle before the exception ends
+constexpr double kMkExcBandLo    = 120.0;  // Hz: S half cycles count as carrier phase in this band ...
+constexpr double kMkExcBandHi    = 12000.0; // ... (the 2.5 kHz carrier from ~0.05x to ~4.8x)
 constexpr double kMkAnchorMinSpeed = 0.3;  // the offset is read cleanly well below the Serato range
 constexpr double kMkAnchorMaxSpeed = 2.5;
 
@@ -216,6 +223,12 @@ void TimecodeDecoder::reset()
     mkBitsSinceBreak_ = 0;
     mkAnchorPg_ = 0;
     mismatchRef_ = 0.0;
+    mkExcOn_ = false;
+    mkExcDelta_ = 0.0;
+    mkExcSCount_ = 0.0;
+    mkExcDir_ = 0;
+    mkExcStale_ = 0;
+    mkExcPrevOk_ = false;
     mkPulseLevel_ = kMkPulseInit;
     setTable (table_);
     status_ = DecoderStatus {};
@@ -289,7 +302,12 @@ void TimecodeDecoder::process (const float* left, const float* right, int numSam
             // Serato thresholds the level went down at most reversals and
             // pull-backs for up to ~30 ms (heard as drop-outs).
             const double sc = mk2_ ? kMkRoughScale : 1.0;
-            quality[i] = float (1.0 - std::clamp ((lockErr_ - kRoughLow * sc) / ((kRoughHigh - kRoughLow) * sc), 0.0, 1.0));
+            // MK2 stage 2: while the quality exception holds, the position
+            // is confirmed against the bits and S's measured phase, so the
+            // damping uses the residual of the confirmation point instead
+            // of the hand-disturbed M residual.
+            const double le = (mk2_ && mkExcOn_) ? mkExcErr_ : lockErr_;
+            quality[i] = float (1.0 - std::clamp ((le - kRoughLow * sc) / ((kRoughHigh - kRoughLow) * sc), 0.0, 1.0));
         }
         // diagnostics
         if (lockError != nullptr)
@@ -576,6 +594,11 @@ void TimecodeDecoder::processSample (float xl, float xr) noexcept
         posL_ = l > 0.0;
         posR_ = r > 0.0;
     }
+
+    // 6. MK2 quality exception from S (stage 2): upkeep after the tracker
+    // and the bit reads of this sample are final.
+    if (mk2_)
+        mk2QualityException();
 }
 
 void TimecodeDecoder::onCrossing (int primary, float primaryValue) noexcept
@@ -700,6 +723,7 @@ void TimecodeDecoder::anchor (double offsetNew, int valid) noexcept
         anchored_ = true;
         mismatch_ = 0;
         stale_    = false;
+        mk2Confirm(); // a first verified position can confirm the exception
     }
     else if (stale_ && std::abs (diff) > kReanchorTol * unit_)
     {
@@ -743,6 +767,7 @@ void TimecodeDecoder::anchor (double offsetNew, int valid) noexcept
         else
         {
             mismatch_ = 0;
+            mk2Confirm(); // an agreeing reading: (re)confirm the exception
         }
     }
 }
@@ -1130,6 +1155,101 @@ double TimecodeDecoder::mk2Assist (double meas, double Xp, double residRaw, doub
     double residB = atan2Turns (by, bx) - (Xp - std::floor (Xp));
     residB -= std::floor (residB + 0.5);
     return residB * weight;
+}
+
+// Confirmation point of the quality exception (stage 2): a verified LFSR
+// reading has just agreed with the output position (anchor()), the residual
+// is small and no correction is pending or still slewing. From here the
+// exception integrator starts at zero; anchor() calls this on every agreeing
+// reading, so the point is refreshed while the bits keep agreeing.
+void TimecodeDecoder::mk2Confirm() noexcept
+{
+    if (! mk2_ || mismatch_ != 0 || relCorr_ != relCorrTarget_)
+        return;
+    if (lockErr_ >= kMkExcErrMax)
+        return;
+    mkExcOn_     = true;
+    mkExcDelta_  = 0.0;
+    mkExcErr_    = lockErr_;
+    mkExcPrevOk_ = false; // the integrator resyncs on the next sample
+}
+
+// Per-sample upkeep of the quality exception. S's phase is counted from
+// the zero crossings of the high-passed S (mk2FrontEnd): each completed
+// half cycle in the carrier band advances the counted phase by half a
+// cycle in the record's direction, and between crossings the estimate is
+// interpolated over the last half period (capped at the half cycle it
+// completes, and frozen while the direction is unclear). The output
+// position's advance and the estimate's advance are integrated from the
+// confirmation point; the exception holds while their difference stays
+// within kMkExcTol and S stays measurable. It ends when the gate closes
+// or the anchor is lost, when the output teleports (a start-up restore is
+// not continuous motion), when S has not been measurable for a while, or
+// when the two advances part beyond the tolerance -- which is what a
+// tracker slip looks like from here (a 22 ms slip is 55 cycles).
+void TimecodeDecoder::mk2QualityException() noexcept
+{
+    const double out = double (dirSign_) * X_ * 0.5 + relShift_ + (anchored_ ? offset_ : 0.0);
+
+    if (! gateOpen_ || ! anchored_)
+    {
+        mkExcOn_ = false;
+        mkExcPrevOk_ = false;
+        return;
+    }
+    if (! mkExcPrevOk_)
+    {
+        mkExcPrevOut_   = out;
+        mkExcPrevOutC_  = out;
+        mkExcPrevCount_ = mkExcSCount_;
+        mkExcHalfCount_ = mkHalfCount_;
+        mkExcPrevOk_    = true;
+        return;
+    }
+    // An output teleport in one sample (a start-up restore) is not
+    // continuous motion: the confirmation premise is broken.
+    if (std::abs (out - mkExcPrevOut_) > kMkExcStep)
+    {
+        mkExcOn_ = false;
+        mkExcPrevOk_ = false;
+        return;
+    }
+    mkExcPrevOut_ = out;
+    if (mkExcOn_)
+        mkExcDelta_ *= std::exp (-1.0 / (kMkExcLeakSec * sr_));
+
+    // A completed half cycle of S (mkHalfCount_ reset in mk2FrontEnd):
+    // evaluate the advance difference over the span since the last
+    // evaluated crossing. The counted phase is exact at crossings, so no
+    // interpolation error enters the comparison; between crossings the
+    // difference is simply not evaluated yet.
+    if (mkHalfCount_ < mkExcHalfCount_ && mkHalf1_ > 0)
+    {
+        const double f = sr_ / (2.0 * double (mkHalf1_));
+        if (f >= kMkExcBandLo && f <= kMkExcBandHi && std::abs (speedNow_) > 0.1)
+        {
+            mkExcStale_ = 0;
+            mkExcDir_ = (double (dirSign_) * V_ >= 0.0) ? 1 : -1;
+            mkExcSCount_ += 0.5 * double (mkExcDir_);
+            if (mkExcOn_)
+            {
+                mkExcDelta_ += (out - mkExcPrevOutC_) - (mkExcSCount_ - mkExcPrevCount_);
+                if (std::abs (mkExcDelta_) > kMkExcTol)
+                {
+                    mkExcOn_ = false;
+                }
+            }
+            mkExcPrevOutC_  = out;
+            mkExcPrevCount_ = mkExcSCount_;
+        }
+    }
+    mkExcHalfCount_ = mkHalfCount_;
+    if (mkExcStale_ < int (sr_)) ++mkExcStale_;
+    if (mkExcOn_ && mkExcStale_ > int (kMkExcStaleSec * sr_))
+    {
+        mkExcOn_ = false;
+        mkExcPrevOk_ = false;
+    }
 }
 
 // The tracker can stay at rest when the record starts under the needle (or
