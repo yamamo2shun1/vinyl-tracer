@@ -210,6 +210,7 @@ void TimecodeDecoder::reset()
     mkZcFreq_ = 0.0;
     mkSPow_ = 0.0;
     mkHx1_ = mkHx2_ = mkHy1_ = mkHy2_ = mkLx1_ = mkLx2_ = mkLy1_ = mkLy2_ = 0.0;
+    mkHzx1_ = mkHzx2_ = mkHzy1_ = mkHzy2_ = 0.0;
     mkQ_ = mkLPrev_ = 0.0;
     mkStuck_ = 0;
     mkBehind_ = false;
