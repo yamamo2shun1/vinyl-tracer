@@ -180,6 +180,7 @@ void TimecodeDecoder::setTable (const LfsrTable* table)
     anchored_ = false;
     stale_    = false;
     mismatch_ = 0;
+    mkPendSamples_ = 0; // a held correction belongs to the old definition
     offset_ = offsetTarget_ = 0.0;
     fastN_ = fastCount_ = fastAgree_ = 0;
     fastSynced_ = fastLost_ = false;
@@ -543,7 +544,10 @@ void TimecodeDecoder::processSample (float xl, float xr) noexcept
         lastOpenSpeed_ = std::abs (speedNow);
     }
     else if (++closedSamples_ > int (kStaleSeconds * sr_) && anchored_ && lastOpenSpeed_ > kLiftMinSpeed)
+    {
         stale_ = true;
+        mkPendSamples_ = 0; // the needle is off: a held correction is stale too
+    }
 
     // A held Mk2 correction applies when its hold expires (see correct()).
     if (mkPendSamples_ > 0 && --mkPendSamples_ == 0)
@@ -765,6 +769,10 @@ void TimecodeDecoder::anchor (double offsetNew, int valid) noexcept
         }
         else
         {
+            // A verified reading agrees with the position as it stands, so
+            // a held correction (taken against this same offsetTarget_) is
+            // superseded by events: drop it rather than applying it later.
+            mkPendSamples_ = 0;
             mismatch_ = 0;
         }
     }
