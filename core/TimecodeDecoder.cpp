@@ -182,7 +182,6 @@ void TimecodeDecoder::setTable (const LfsrTable* table)
     mismatch_ = 0;
     mkPendSamples_ = 0;
     mkRevArmed_ = false; // a held correction belongs to the old definition
-    mkRevArmed_ = false;
     offset_ = offsetTarget_ = 0.0;
     fastN_ = fastCount_ = fastAgree_ = 0;
     fastSynced_ = fastLost_ = false;
@@ -216,6 +215,7 @@ void TimecodeDecoder::reset()
     mkHx1_ = mkHx2_ = mkHy1_ = mkHy2_ = mkLx1_ = mkLx2_ = mkLy1_ = mkLy2_ = 0.0;
     mkHzx1_ = mkHzx2_ = mkHzy1_ = mkHzy2_ = 0.0;
     mkPendSamples_ = 0;
+    mkRevArmed_ = false;
     mkQ_ = mkLPrev_ = 0.0;
     mkStuck_ = 0;
     mkBehind_ = false;
@@ -549,6 +549,7 @@ void TimecodeDecoder::processSample (float xl, float xr) noexcept
     {
         stale_ = true;
         mkPendSamples_ = 0; // the needle is off: a held correction is stale too
+        mkRevArmed_ = false; // and so is the revolution history behind the hold
     }
 
     // A held Mk2 correction applies when its hold expires (see correct()).
@@ -724,6 +725,7 @@ void TimecodeDecoder::anchor (double offsetNew, int valid) noexcept
     if (! anchored_)
     {
         mkPendSamples_ = 0;
+        mkRevArmed_ = false; // a fresh anchor starts a fresh stretch
         offset_ = offsetTarget_ = offsetNew;
         anchored_ = true;
         mismatch_ = 0;
@@ -736,6 +738,7 @@ void TimecodeDecoder::anchor (double offsetNew, int valid) noexcept
         std::fprintf (stderr, "stale-jump diff=%+.3f\n", diff);
 #endif
         mkPendSamples_ = 0;
+        mkRevArmed_ = false; // the needle moved: the old stretch's history dies
         offset_ = offsetTarget_ = offsetNew;
         mismatch_ = 0;
         stale_    = false;
@@ -817,9 +820,10 @@ void TimecodeDecoder::correct (double offsetNew, double diff) noexcept
         // correction was revolution-sized and this candidate arrives
         // about one revolution later, at the same groove phase. Anything
         // else applies at once, so a lone slip is never made to wait.
-        const double relNow = double (dirSign_) * X_ * 0.5 + relShift_;
+        const double relNow  = double (dirSign_) * X_ * 0.5 + relShift_;
+        const double advance = relNow - mkLastRevRel_;
         const bool inScope = mkRevArmed_
-            && std::abs (std::abs (relNow - mkLastRevRel_) - rev) <= 0.15 * rev;
+            && advance >= 0.85 * rev && advance <= 1.15 * rev;
         if (inScope && std::abs (slip) > kJumpCycles * unit_ && std::abs (diff) < 0.5 * rev)
         {
             mkPendOffset_  = offsetNew;
@@ -837,10 +841,11 @@ void TimecodeDecoder::applyCorrect (double offsetNew, double diff) noexcept
 {
     const double rev  = table_->def().resolution * kSecondsPerRev;
     const double slip = diff - rev * std::round (diff / rev);
-    if (mk2_ && std::abs (diff) >= 0.5 * rev)
+    if (mk2_ && std::abs (std::abs (diff) - rev) <= 0.15 * rev)
     {
-        // A revolution-sized correction arms the scoped hold: the split
-        // corrections at the end of a side recur one revolution after it.
+        // A correction of about one revolution arms the scoped hold: the
+        // split corrections at the end of a side recur one revolution
+        // after it. A partial-revolution correction is not that signature.
         mkLastRevRel_ = double (dirSign_) * X_ * 0.5 + relShift_;
         mkRevArmed_ = true;
     }
