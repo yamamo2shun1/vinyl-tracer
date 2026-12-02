@@ -180,7 +180,9 @@ void TimecodeDecoder::setTable (const LfsrTable* table)
     anchored_ = false;
     stale_    = false;
     mismatch_ = 0;
-    mkPendSamples_ = 0; // a held correction belongs to the old definition
+    mkPendSamples_ = 0;
+    mkRevArmed_ = false; // a held correction belongs to the old definition
+    mkRevArmed_ = false;
     offset_ = offsetTarget_ = 0.0;
     fastN_ = fastCount_ = fastAgree_ = 0;
     fastSynced_ = fastLost_ = false;
@@ -811,7 +813,14 @@ void TimecodeDecoder::correct (double offsetNew, double diff) noexcept
         // one lets the completing reading land as a single correction. A
         // correction nothing completes applies as-is when the hold
         // expires, so a genuine slip is delayed, never lost.
-        if (std::abs (slip) > kJumpCycles * unit_ && std::abs (diff) < 0.5 * rev)
+        // The hold is scoped to the end-of-side repetition: the previous
+        // correction was revolution-sized and this candidate arrives
+        // about one revolution later, at the same groove phase. Anything
+        // else applies at once, so a lone slip is never made to wait.
+        const double relNow = double (dirSign_) * X_ * 0.5 + relShift_;
+        const bool inScope = mkRevArmed_
+            && std::abs (std::abs (relNow - mkLastRevRel_) - rev) <= 0.15 * rev;
+        if (inScope && std::abs (slip) > kJumpCycles * unit_ && std::abs (diff) < 0.5 * rev)
         {
             mkPendOffset_  = offsetNew;
             mkPendDiff_    = diff;
@@ -828,6 +837,13 @@ void TimecodeDecoder::applyCorrect (double offsetNew, double diff) noexcept
 {
     const double rev  = table_->def().resolution * kSecondsPerRev;
     const double slip = diff - rev * std::round (diff / rev);
+    if (mk2_ && std::abs (diff) >= 0.5 * rev)
+    {
+        // A revolution-sized correction arms the scoped hold: the split
+        // corrections at the end of a side recur one revolution after it.
+        mkLastRevRel_ = double (dirSign_) * X_ * 0.5 + relShift_;
+        mkRevArmed_ = true;
+    }
     relCorrTarget_ += slip;
     if (std::abs (slip) > kJumpCycles * unit_)
         relCorr_ = relCorrTarget_; // large: jump (the player cross-fades it)
