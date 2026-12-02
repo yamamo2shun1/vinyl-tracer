@@ -103,6 +103,7 @@ private:
     void fastRead (float amplitude, int dir, double rel, double absSpeed) noexcept;
     void anchor (double offsetNew, int valid) noexcept;
     void correct (double offsetNew, double diff) noexcept;
+    void applyCorrect (double offsetNew, double diff) noexcept;
 
     // Traktor MK2 (offset encoding)
     void mk2FrontEnd (double& l0, double& r0) noexcept;
@@ -151,6 +152,8 @@ private:
     double lockErr_ = 0.0, kLockErr_ = 0.0; // mean |residual| of the loop
     double relShift_ = 0.0;                 // keeps posRel continuous when the direction is detected
     double relCorr_ = 0.0, relCorrTarget_ = 0.0; // slip corrections applied to posRel (slewed)
+    double mkPendOffset_ = 0.0, mkPendDiff_ = 0.0; // a held Mk2 correction (see correct())
+    int    mkPendSamples_ = 0;                     // samples until the held correction applies
     double lastOpenSpeed_ = 0.0;            // |speed| while the carrier was last present
     double slowSpeed_ = 0.0, kSlowSpeed_ = 0.0; // |speed| averaged over 10 ms
 

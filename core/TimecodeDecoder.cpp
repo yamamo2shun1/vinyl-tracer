@@ -80,6 +80,7 @@ constexpr double kMkBpQ          = 2.0;    // band-pass pair on S for the tracke
 constexpr double kMkCorrGate     = 0.9;    // blend only while the S and M measurements agree this well
 constexpr double kMkDNowMax      = 0.02;   // ... and their mean phase difference stays this small (turns): a persistent offset passes the cosine gate (0.06 turns -> cos 0.93) yet pulls the tracker
 constexpr double kMkCandTol      = 1.0;    // cycles: a reading claiming a different slip than the pending correction candidate restarts its confirmation count
+constexpr double kMkDeferSeconds = 0.060; // a jumping non-revolution Mk2 correction is held this long for a completing reading
 constexpr double kMkAnchorMinSpeed = 0.3;  // the offset is read cleanly well below the Serato range
 constexpr double kMkAnchorMaxSpeed = 2.5;
 
@@ -211,6 +212,7 @@ void TimecodeDecoder::reset()
     mkSPow_ = 0.0;
     mkHx1_ = mkHx2_ = mkHy1_ = mkHy2_ = mkLx1_ = mkLx2_ = mkLy1_ = mkLy2_ = 0.0;
     mkHzx1_ = mkHzx2_ = mkHzy1_ = mkHzy2_ = 0.0;
+    mkPendSamples_ = 0;
     mkQ_ = mkLPrev_ = 0.0;
     mkStuck_ = 0;
     mkBehind_ = false;
@@ -543,6 +545,10 @@ void TimecodeDecoder::processSample (float xl, float xr) noexcept
     else if (++closedSamples_ > int (kStaleSeconds * sr_) && anchored_ && lastOpenSpeed_ > kLiftMinSpeed)
         stale_ = true;
 
+    // A held Mk2 correction applies when its hold expires (see correct()).
+    if (mkPendSamples_ > 0 && --mkPendSamples_ == 0)
+        applyCorrect (mkPendOffset_, mkPendDiff_);
+
     if (offset_ != offsetTarget_)
     {
         const double step = kSlewPerSec * unit_ / sr_;
@@ -711,6 +717,7 @@ void TimecodeDecoder::anchor (double offsetNew, int valid) noexcept
     const double diff = offsetNew - offsetTarget_;
     if (! anchored_)
     {
+        mkPendSamples_ = 0;
         offset_ = offsetTarget_ = offsetNew;
         anchored_ = true;
         mismatch_ = 0;
@@ -722,6 +729,7 @@ void TimecodeDecoder::anchor (double offsetNew, int valid) noexcept
 #ifdef VT_DEBUG_MK
         std::fprintf (stderr, "stale-jump diff=%+.3f\n", diff);
 #endif
+        mkPendSamples_ = 0;
         offset_ = offsetTarget_ = offsetNew;
         mismatch_ = 0;
         stale_    = false;
@@ -770,6 +778,46 @@ void TimecodeDecoder::correct (double offsetNew, double diff) noexcept
     // the same sign), so the relative position gets them too, except whole
     // revolutions: a groove skip does not turn the record. Needle drops are
     // the stale_ branch in onCrossing.
+    const double rev  = table_->def().resolution * kSecondsPerRev;
+    const double slip = diff - rev * std::round (diff / rev);
+    if (mk2_)
+    {
+        // A correction arriving while one is held supersedes it: the held
+        // one never moved offsetTarget_, so the new diff already carries
+        // what it saw. The same diff asking again applies at once (nothing
+        // new is coming); a different one is the completing reading.
+        const bool   held     = mkPendSamples_ > 0;
+        const double heldDiff = mkPendDiff_;
+        mkPendSamples_ = 0;
+        if (held && std::abs (diff - heldDiff) <= kMkCandTol)
+        {
+            applyCorrect (offsetNew, diff);
+            return;
+        }
+        // Hold a jumping correction that is not itself a groove skip. In
+        // the per-revolution region at the end of a side, the tracker's
+        // phase error can confirm first as a mid-size slip and again, some
+        // 45 ms later, as the revolution correction that completes it; the
+        // output then jumps twice and sits ~15 ms off in between, while
+        // both readings agree on the settled position. Holding the first
+        // one lets the completing reading land as a single correction. A
+        // correction nothing completes applies as-is when the hold
+        // expires, so a genuine slip is delayed, never lost.
+        if (std::abs (slip) > kJumpCycles * unit_ && std::abs (diff) < 0.5 * rev)
+        {
+            mkPendOffset_  = offsetNew;
+            mkPendDiff_    = diff;
+            mkPendSamples_ = int (kMkDeferSeconds * sr_);
+            mismatch_ = 0;
+            fastAgree_ = 0;
+            return;
+        }
+    }
+    applyCorrect (offsetNew, diff);
+}
+
+void TimecodeDecoder::applyCorrect (double offsetNew, double diff) noexcept
+{
     const double rev  = table_->def().resolution * kSecondsPerRev;
     const double slip = diff - rev * std::round (diff / rev);
     relCorrTarget_ += slip;
