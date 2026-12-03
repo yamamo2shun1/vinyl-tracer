@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.22)
-project(VinylTracer VERSION 0.8.1 LANGUAGES C CXX)
+# Comparison-build stamp (branch muse/mk2-zc400-defer-scoped only): the
+# decoder is v0.8.1 plus the Mk2 zc400/scoped-deferral changes, and the
+# 0.8.2 label keeps the build distinguishable from the v0.8.1 release in
+# the host during the hardware A/B. Set the real release version when
+# this is adopted; do not release from this branch as-is.
+project(VinylTracer VERSION 0.8.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
