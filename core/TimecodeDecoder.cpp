@@ -5,6 +5,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #if defined (VT_DEBUG) || defined (VT_DEBUG_MK)
 #include <cstdio>
 #endif
@@ -12,6 +15,38 @@
 namespace vt {
 
 namespace {
+// Scratch gate experiment (not for release): short windows with a lower
+// offset-filter bandwidth (kMkCutRatio 0.45 -> 0.15). Wall-clock windows via
+// VT_W1S/VT_W1E/VT_W2S/VT_W2E (seconds on the mk2FrontEnd sample counter,
+// sample 0 = first sample after reset). VT_GATE_MODE=signal instead decides
+// start and end from the input signals (see mkGateRatio). VT_GATE_RATIO sets
+// the in-gate ratio (default 0.15). VT_GATE_DEBUG=1 logs on/off to stderr.
+inline double gateEnv (const char* name, double dflt) { const char* v = std::getenv (name); return v ? std::atof (v) : dflt; }
+struct GateCfg
+{
+    double ratio = 0.15;
+    double w1s = -1, w1e = -1, w2s = -1, w2e = -1;
+    int mode = 0; // 0 = wall-clock windows, 1 = signal-determined
+    int end = 0;  // 0 = hold150, 1 = peak110, 2 = fwd05 (signal mode only)
+    int debug = 0;
+    GateCfg()
+    {
+        ratio = gateEnv ("VT_GATE_RATIO", 0.15);
+        w1s = gateEnv ("VT_W1S", -1); w1e = gateEnv ("VT_W1E", -1);
+        w2s = gateEnv ("VT_W2S", -1); w2e = gateEnv ("VT_W2E", -1);
+        const char* m = std::getenv ("VT_GATE_MODE");
+        mode = (m && std::strcmp (m, "signal") == 0) ? 1 : 0;
+        const char* e = std::getenv ("VT_GATE_END");
+        end = (e && std::strcmp (e, "peak110") == 0) ? 1 : (e && std::strcmp (e, "fwd05") == 0) ? 2 : 0;
+        const char* d = std::getenv ("VT_GATE_DEBUG");
+        debug = d ? std::atoi (d) : 0;
+        trig = gateEnv ("VT_GATE_TRIG", 0.4);       // signal-mode start threshold (x units)
+        sustainMs = gateEnv ("VT_GATE_SUSTAIN_MS", 1.0); // signal-mode sustain (ms)
+    }
+    double trig = 0.4;
+    double sustainMs = 1.0;
+};
+inline const GateCfg& gateCfg() { static const GateCfg cfg; return cfg; }
 constexpr double kTwoPi        = 6.283185307179586;
 constexpr int    kLockBits     = 24;    // consecutive verified bits for a lock
 constexpr float  kBitRefAvg    = 16.f;  // bits averaged for the 0/1 threshold
@@ -208,6 +243,9 @@ void TimecodeDecoder::reset()
     posL_ = posR_ = false;
     for (auto& r : refLevel_) r[0] = r[1] = 1.f;
     mkC_ = mkD_ = mkOffEst_ = 0.0;
+    mkGateSamples_ = 0;
+    mkSigGate_ = false; mkSigGateOn_ = 0; mkSigLowCount_ = 0; mkSigEndCount_ = 0;
+    mkSigSawFast_ = false; mkSigWasFast_ = false; mkSigCoolUntil_ = 0;
     mkZcPos_ = false;
     mkZcCount_ = 0;
     mkZcFreq_ = 0.0;
@@ -1015,8 +1053,94 @@ void TimecodeDecoder::fastRead (float amplitude, int dir, double rel, double abs
 //  * The offset estimate, with the playback RIAA curve undone, is a pulse at
 //    every bit boundary (positive for 0 -> 1 in time). The distance between
 //    pulses, measured with the tracked position, gives the number of bits.
+// Scratch gate experiment: offset-filter bandwidth ratio for this sample.
+// Wall-clock mode returns the low ratio inside the VT_W1/VT_W2 windows.
+// Signal mode latches the gate on from the input signals alone:
+//   start: zcSpeed (mkZcFreq_/res, magnitude) below VT_GATE_TRIG (default
+//          0.4x) with the carrier still present (> 0.05x), sustained
+//          VT_GATE_SUSTAIN_MS (default 1 ms), while the input gate is open
+//          and the carrier has been fast (> 0.8x) at least once since reset
+//          (so start-up and needle drops cannot arm it).
+//   end:   hold150 (default) = 150 ms after the gate turned on;
+//          peak110 = zcSpeed back below 1.1x, sustained 1 ms, after it
+//          exceeded 1.5x while gated (the reverse peak has passed);
+//          fwd05   = decoder speed forward past 0.5x (speedNow_ < -0.5,
+//          the tracker's internal sign is negative going forward),
+//          sustained 1 ms.
+// A 200 ms re-arm guard follows every gate-off. Called once per sample from
+// mk2FrontEnd, after the zero-crossing update, so mkZcFreq_ is current;
+// speedNow_ is the previous sample's value (1 sample of lag).
+double TimecodeDecoder::mkGateRatio (unsigned long long sample, double tSec, double res) noexcept
+{
+    const GateCfg& cfg = gateCfg();
+    if (cfg.mode == 0)
+    {
+        if ((cfg.w1s >= 0 && tSec >= cfg.w1s && tSec < cfg.w1e) ||
+            (cfg.w2s >= 0 && tSec >= cfg.w2s && tSec < cfg.w2e))
+            return cfg.ratio;
+        return kMkCutRatio;
+    }
+    const int sustain = std::max (1, int (cfg.sustainMs * 0.001 * sr_)); // sustain in samples
+    const double zcSpeed = mkZcFreq_ / res;
+    if (zcSpeed > 0.8)
+        mkSigWasFast_ = true;
+    if (! mkSigGate_)
+    {
+        if (sample >= mkSigCoolUntil_ && gateOpen_ && mkSigWasFast_)
+        {
+            const bool low = mkZcFreq_ > 0.05 * res && mkZcFreq_ < cfg.trig * res;
+            mkSigLowCount_ = low ? mkSigLowCount_ + 1 : 0;
+            if (mkSigLowCount_ >= sustain)
+            {
+                mkSigGate_ = true;
+                mkSigGateOn_ = sample;
+                mkSigEndCount_ = 0;
+                mkSigSawFast_ = false;
+                if (cfg.debug)
+                    std::fprintf (stderr, "[gate] ON  sample %llu t=%.5f zc=%.3f\n", sample, tSec, zcSpeed);
+            }
+        }
+        else
+            mkSigLowCount_ = 0;
+        return kMkCutRatio;
+    }
+    if (zcSpeed > 1.5)
+        mkSigSawFast_ = true;
+    bool end = false;
+    const char* why = "";
+    if (cfg.end == 0) // hold150
+    {
+        if (sample - mkSigGateOn_ >= (unsigned long long) (0.15 * sr_)) { end = true; why = "hold150"; }
+    }
+    else if (cfg.end == 1) // peak110
+    {
+        const bool back = mkSigSawFast_ && mkZcFreq_ < 1.1 * res;
+        mkSigEndCount_ = back ? mkSigEndCount_ + 1 : 0;
+        if (mkSigEndCount_ >= sustain) { end = true; why = "peak110"; }
+    }
+    else // fwd05
+    {
+        const bool fwd = speedNow_ < -0.5;
+        mkSigEndCount_ = fwd ? mkSigEndCount_ + 1 : 0;
+        if (mkSigEndCount_ >= sustain) { end = true; why = "fwd05"; }
+    }
+    if (end)
+    {
+        mkSigGate_ = false;
+        mkSigLowCount_ = 0;
+        mkSigCoolUntil_ = sample + (unsigned long long) (0.2 * sr_);
+        if (cfg.debug)
+            std::fprintf (stderr, "[gate] OFF sample %llu t=%.5f (%s, on %.5fs)\n",
+                          sample, tSec, why, double (sample - mkSigGateOn_) / sr_);
+        return kMkCutRatio;
+    }
+    return cfg.ratio;
+}
+
 void TimecodeDecoder::mk2FrontEnd (double& l0, double& r0) noexcept
 {
+    const unsigned long long gateSample = mkGateSamples_++;
+    const double gateT = double (gateSample) / sr_;
     const double s = 0.5 * (l0 - r0);
     const double m = 0.5 * (l0 + r0);
     mkS_ = s;
@@ -1106,7 +1230,7 @@ void TimecodeDecoder::mk2FrontEnd (double& l0, double& r0) noexcept
     // so that carrier prediction errors stay mostly out of it.
     const double res = table_->def().resolution;
     const double fcar = std::max (std::abs (speedNow_) * res, mkZcFreq_);
-    const double fn   = std::max (kMkCutMinHz, kMkCutRatio * fcar);
+    const double fn   = std::max (kMkCutMinHz, mkGateRatio (gateSample, gateT, res) * fcar);
     const double w    = std::min (kTwoPi * fn / sr_, 0.6);
     const double cp   = mkC_ + mkD_;
     mkOffEst_ = cp; // the scope removes this from the input pair

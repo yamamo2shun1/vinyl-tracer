@@ -107,6 +107,7 @@ private:
 
     // Traktor MK2 (offset encoding)
     void mk2FrontEnd (double& l0, double& r0) noexcept;
+    double mkGateRatio (unsigned long long sample, double tSec, double res) noexcept;
     double mk2Assist (double meas, double Xp, double residRaw, double weight, double residM) noexcept;
     void mk2Acquire() noexcept;
     void mk2Pulses() noexcept;
@@ -208,6 +209,16 @@ private:
     // boundaries; after undoing the playback RIAA curve each change is a pulse.
     bool   mk2_ = false;
     double mkC_ = 0.0, mkD_ = 0.0;            // offset estimate (level, slope per sample)
+    // Scratch gate experiment (not for release): short windows with a lower
+    // offset-filter bandwidth (kMkCutRatio 0.45 -> 0.15). See mk2FrontEnd.
+    unsigned long long mkGateSamples_ = 0;    // samples since reset (wall-clock gate time)
+    bool   mkSigGate_ = false;                // signal-determined gate currently on
+    unsigned long long mkSigGateOn_ = 0;      // sample the signal gate turned on
+    int    mkSigLowCount_ = 0;                // consecutive samples meeting the start condition
+    int    mkSigEndCount_ = 0;                // consecutive samples meeting the end condition
+    bool   mkSigSawFast_ = false;             // zcSpeed exceeded 1.5x while gated (peak latch)
+    bool   mkSigWasFast_ = false;             // zcSpeed exceeded 0.8x since reset (arming latch)
+    unsigned long long mkSigCoolUntil_ = 0;   // re-arm guard after a gate-off
     double mkOffEst_ = 0.0;                   // offset estimate for the current sample (scope)
     bool   mkZcPos_ = false;                  // zero crossings of S -> carrier frequency
     int    mkZcCount_ = 0;
