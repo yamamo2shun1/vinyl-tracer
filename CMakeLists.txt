@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.22)
 # 0.8.2 label keeps the build distinguishable from the v0.8.1 release in
 # the host during the hardware A/B. Set the real release version when
 # this is adopted; do not release from this branch as-is.
-project(VinylTracer VERSION 0.8.2 LANGUAGES C CXX)
+project(VinylTracer VERSION 0.8.3 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -15,6 +15,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 option(VT_BUILD_PLUGIN "Build the JUCE plug-in (needs JUCE)" ON)
+option(VT_DIAG_BUILD "Verification build: per-sample diagnostics capture (see plugin/DiagRecorder.h)" ON)
 option(VT_BUILD_TESTS  "Build the decoder tests and tools"    ON)
 
 # ---------------------------------------------------------------------------
@@ -65,13 +66,19 @@ if(VT_BUILD_PLUGIN)
         list(APPEND VT_FORMATS AU)
     endif()
 
+    if(VT_DIAG_BUILD)
+        set(VT_PRODUCT_NAME "Vinyl Tracer Diag")
+    else()
+        set(VT_PRODUCT_NAME "Vinyl Tracer")
+    endif()
+
     juce_add_plugin(VinylTracer
         COMPANY_NAME             "Yamamoto Works"
         BUNDLE_ID                com.yamamotoworks.vinyltracer
         PLUGIN_MANUFACTURER_CODE Ymwk
         PLUGIN_CODE              Vytr
         FORMATS                  ${VT_FORMATS}
-        PRODUCT_NAME             "Vinyl Tracer"
+        PRODUCT_NAME             "${VT_PRODUCT_NAME}"
         IS_SYNTH                 FALSE
         NEEDS_MIDI_INPUT         FALSE
         NEEDS_MIDI_OUTPUT        FALSE
@@ -85,6 +92,13 @@ if(VT_BUILD_PLUGIN)
     target_sources(VinylTracer PRIVATE
         plugin/PluginProcessor.cpp
         plugin/PluginEditor.cpp)
+
+    if(VT_DIAG_BUILD)
+        target_sources(VinylTracer PRIVATE plugin/DiagRecorder.cpp)
+        target_compile_definitions(VinylTracer PRIVATE VT_DIAG_BUILD=1)
+    else()
+        target_compile_definitions(VinylTracer PRIVATE VT_DIAG_BUILD=0)
+    endif()
 
     # Images and fonts built into the plugin (namespace VinylTracerData, header BinaryData.h)
     juce_add_binary_data(VinylTracerData

@@ -50,7 +50,9 @@ public:
     // quality : optional, the decoder's signal quality (1 = clean carrier);
     //           the level follows it down while the stylus skates / skips.
     void render (const SampleData* sample, const double* vinylPos, int numSamples,
-                 const Params& p, float* outL, float* outR, const float* quality = nullptr) noexcept;
+                 const Params& p, float* outL, float* outR, const float* quality = nullptr,
+                 float* diagQG = nullptr, float* diagVG = nullptr, float* diagMG = nullptr,
+                 float* diagSrcSec = nullptr) noexcept;
 
     double lastSourceSeconds() const noexcept { return lastSrcSeconds_; }
 

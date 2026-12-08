@@ -202,7 +202,8 @@ float ScratchPlayer::readLevel (const SampleData& s, int level, int ch, double p
 }
 
 void ScratchPlayer::render (const SampleData* sample, const double* vinylPos, int numSamples,
-                            const Params& p, float* outL, float* outR, const float* quality) noexcept
+                            const Params& p, float* outL, float* outR, const float* quality,
+                            float* diagQG, float* diagVG, float* diagMG, float* diagSrcSec) noexcept
 {
     if (sample == nullptr || sample->length < 4 || sample->levels.empty())
     {
@@ -379,6 +380,14 @@ void ScratchPlayer::render (const SampleData* sample, const double* vinylPos, in
 
         outL[i] = float (yl * vinylGain_) * p.gain * muteGain_ * qualityGain_;
         outR[i] = float (yr * vinylGain_) * p.gain * muteGain_ * qualityGain_;
+
+        if (diagQG != nullptr)
+        {
+            diagQG[i]    = qualityGain_;
+            diagVG[i]    = float (vinylGain_);
+            diagMG[i]    = muteGain_;
+            diagSrcSec[i] = float (src / s.sampleRate);
+        }
     }
 
     lastSrcSeconds_ = prevSrc_ / s.sampleRate;

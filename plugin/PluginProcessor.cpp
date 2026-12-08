@@ -116,6 +116,36 @@ void VinylTracerProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
     diagFrameLen = juce::jmax (1, juce::roundToInt (sampleRate / 1000.0));
     diagCount = diagOpen = 0;
     lastMode = -1;
+
+#if VT_DIAG_BUILD
+    dInL.assign (n, 0.f);
+    dInR.assign (n, 0.f);
+    dQG.assign (n, 1.f);
+    dVG.assign (n, 1.f);
+    dMG.assign (n, 1.f);
+    dSrc.assign (n, -1.f);
+    dFrames.assign (n, {});
+
+    juce::String settings;
+    settings << "version: " << JucePlugin_VersionString << "\n";
+    settings << "timecode: " << kTimecodeNames[juce::jlimit (0, 3, int (pTimecode->load()))] << "\n";
+    settings << "mode: " << kModeNames[juce::jlimit (0, 1, int (pMode->load()))] << "\n";
+    settings << "rpm: " << kRpmNames[juce::jlimit (0, 1, int (pRpm->load()))] << "\n";
+    settings << "gainDb: " << juce::String (pGain->load(), 2) << "\n";
+    settings << "loop: " << (pLoop->load() > 0.5f ? "on" : "off") << "\n";
+    settings << "thru: " << (pThru->load() > 0.5f ? "on" : "off") << "\n";
+    settings << "thresholdDb: " << juce::String (pThreshold->load(), 2) << "\n";
+    settings << "hostBlockSize: " << samplesPerBlock << "\n";
+    settings << "sampleFile: " << sampleFile.getFullPathName() << "\n";
+    diagRecorder.start (sampleRate, settings);
+#endif
+}
+
+void VinylTracerProcessor::releaseResources()
+{
+#if VT_DIAG_BUILD
+    diagRecorder.stop();
+#endif
 }
 
 void VinylTracerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
@@ -199,6 +229,18 @@ void VinylTracerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     {
         const int n = juce::jmin (chunkMax, numSamples - offset);
 
+#if VT_DIAG_BUILD
+        for (int i = 0; i < n; ++i)
+        {
+            dInL[size_t (i)] = inL[offset + i];
+            dInR[size_t (i)] = inR[offset + i];
+            dQG[size_t (i)] = 1.f;
+            dVG[size_t (i)] = 1.f;
+            dMG[size_t (i)] = 1.f;
+            dSrc[size_t (i)] = -1.f;
+        }
+#endif
+
         // 1. decode (reads the input before the output overwrites it)
         decoder.process (inL + offset, inR + offset, n, posAbs.data(), posRel.data(), speedBuf.data(), quality.data(),
                          lockErrBuf.data(), offsetBuf.data(), scopeLBuf.data(), scopeRBuf.data());
@@ -280,9 +322,50 @@ void VinylTracerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
 
         // 4. output
         if (thru)
+        {
+#if VT_DIAG_BUILD
+            for (int i = 0; i < n; ++i)
+            {
+                auto& fr = dFrames[size_t (i)];
+                fr.inL = dInL[size_t (i)];
+                fr.inR = dInR[size_t (i)];
+                fr.outL = dInL[size_t (i)];
+                fr.outR = dInR[size_t (i)];
+                fr.speed = speedBuf[size_t (i)];
+                fr.quality = quality[size_t (i)];
+                fr.qGain = 1.f;
+                fr.vGain = 1.f;
+                fr.mGain = 1.f;
+                fr.srcSec = -1.f;
+            }
+            diagRecorder.push (dFrames.data(), n);
+#endif
             continue; // leave the timecode in the buffer for checking the routing
+        }
 
-        player.render (sample, vinyl.data(), n, pp, outL + offset, outR + offset, quality.data());
+        player.render (sample, vinyl.data(), n, pp, outL + offset, outR + offset, quality.data()
+#if VT_DIAG_BUILD
+                       , dQG.data(), dVG.data(), dMG.data(), dSrc.data()
+#endif
+                      );
+
+#if VT_DIAG_BUILD
+        for (int i = 0; i < n; ++i)
+        {
+            auto& fr = dFrames[size_t (i)];
+            fr.inL = dInL[size_t (i)];
+            fr.inR = dInR[size_t (i)];
+            fr.outL = outL[offset + i];
+            fr.outR = outR[offset + i];
+            fr.speed = speedBuf[size_t (i)];
+            fr.quality = quality[size_t (i)];
+            fr.qGain = dQG[size_t (i)];
+            fr.vGain = dVG[size_t (i)];
+            fr.mGain = dMG[size_t (i)];
+            fr.srcSec = dSrc[size_t (i)];
+        }
+        diagRecorder.push (dFrames.data(), n);
+#endif
     }
 
     for (int ch = 2; ch < buffer.getNumChannels(); ++ch)

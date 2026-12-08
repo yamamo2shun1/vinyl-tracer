@@ -8,6 +8,9 @@
 
 #include "ScratchPlayer.h"
 #include "TimecodeDecoder.h"
+#if VT_DIAG_BUILD
+ #include "DiagRecorder.h"
+#endif
 
 #include <array>
 #include <atomic>
@@ -25,7 +28,7 @@ public:
 
     //==========================================================================
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override {}
+    void releaseResources() override;
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     using AudioProcessor::processBlock;
@@ -104,6 +107,11 @@ public:
 
     juce::AudioProcessorValueTreeState apvts;
 
+#if VT_DIAG_BUILD
+    // Path of the diagnostics file currently being written (empty if none).
+    juce::String getDiagFilePath() const { return diagRecorder.filePath(); }
+#endif
+
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     void timerCallback() override;
@@ -170,6 +178,14 @@ private:
     DiagFrame diagAcc;
     int diagCount = 0, diagOpen = 0, diagFrameLen = 48;
     std::atomic<bool> showDiagnostics { false };
+
+#if VT_DIAG_BUILD
+    // Verification-build diagnostics capture (see DiagRecorder.h). The frame
+    // assembly buffers are sized in prepareToPlay like the other chunk arrays.
+    DiagRecorder diagRecorder;
+    std::vector<float> dInL, dInR, dQG, dVG, dMG, dSrc;
+    std::vector<DiagRecorder::Frame> dFrames;
+#endif
 
     // Parameters
     std::atomic<float>* pTimecode = nullptr;

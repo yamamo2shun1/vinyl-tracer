@@ -977,6 +977,11 @@ void VinylTracerEditor::paint (juce::Graphics& g)
     g.setColour (kDim);
     g.setFont (juce::Font (juce::FontOptions (11.f)));
     // Version from CMake (project VERSION), so a replaced build is recognisable.
+#if VT_DIAG_BUILD
+    g.drawText ("DIAG build - capturing to Documents/VinylTracerDiag",
+                juce::Rectangle<float> (14.f, logoTop + logoH, 420.f, 14.f),
+                juce::Justification::centredLeft);
+#endif
     g.drawText ("v" JucePlugin_VersionString,
                 juce::Rectangle<float> (right - 300.f, logoTop + logoH, 300.f, 14.f),
                 juce::Justification::centredRight);
