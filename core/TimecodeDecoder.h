@@ -218,7 +218,8 @@ private:
     int    mkSigEndCount_ = 0;                // consecutive samples meeting the end condition
     int    mkSigLossCount_ = 0;               // consecutive samples with the carrier lost while gated
     bool   mkSigSawFast_ = false;             // zcSpeed exceeded 1.5x while gated (peak latch)
-    bool   mkSigWasFast_ = false;             // zcSpeed exceeded 0.8x since reset (arming latch)
+    bool   mkSigWasFast_ = false;             // a fresh in-section period measured over 0.8x (arming latch)
+    bool   mkSigPeriodValid_ = false;         // the period being accumulated started inside the current section
     unsigned long long mkSigCoolUntil_ = 0;   // re-arm guard after a gate-off
     double mkOffEst_ = 0.0;                   // offset estimate for the current sample (scope)
     bool   mkZcPos_ = false;                  // zero crossings of S -> carrier frequency

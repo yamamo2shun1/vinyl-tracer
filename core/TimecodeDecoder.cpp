@@ -234,8 +234,8 @@ void TimecodeDecoder::setTable (const LfsrTable* table)
     // the plugin's side switch calls setTable() without reset(), so the
     // gate state and its arming history are cleared here, not only in
     // reset() (which calls setTable() last, so this stays consistent).
-    mkSigGate_ = false; mkSigGateOn_ = 0; mkSigLowCount_ = 0; mkSigEndCount_ = 0; mkSigLossCount_ = 0;
-    mkSigSawFast_ = false; mkSigWasFast_ = false; mkSigCoolUntil_ = 0;
+    mkSigGate_ = false; mkSigGateOn_ = 0; mkSigLowCount_ = 0; mkSigEndCount_ = 0; mkSigLossCount_ = 0; mkSigPeriodValid_ = false;
+    mkSigSawFast_ = false; mkSigWasFast_ = false; mkSigCoolUntil_ = 0; mkSigPeriodValid_ = false;
 }
 
 void TimecodeDecoder::reset()
@@ -254,7 +254,7 @@ void TimecodeDecoder::reset()
     for (auto& r : refLevel_) r[0] = r[1] = 1.f;
     mkC_ = mkD_ = mkOffEst_ = 0.0;
     mkGateSamples_ = 0;
-    mkSigGate_ = false; mkSigGateOn_ = 0; mkSigLowCount_ = 0; mkSigEndCount_ = 0; mkSigLossCount_ = 0;
+    mkSigGate_ = false; mkSigGateOn_ = 0; mkSigLowCount_ = 0; mkSigEndCount_ = 0; mkSigLossCount_ = 0; mkSigPeriodValid_ = false;
     mkSigSawFast_ = false; mkSigWasFast_ = false; mkSigCoolUntil_ = 0;
     mkZcPos_ = false;
     mkZcCount_ = 0;
@@ -1107,6 +1107,7 @@ double TimecodeDecoder::mkGateRatio (unsigned long long sample, double tSec, dou
         // re-arm on fresh crossings that confirm 0.8x again.
         mkSigWasFast_ = false;
         mkSigLowCount_ = 0;
+        mkSigPeriodValid_ = false;
     }
     if (! mkSigGate_)
     {
@@ -1228,13 +1229,17 @@ void TimecodeDecoder::mk2FrontEnd (double& l0, double& r0) noexcept
                 mkZcSteady_ = (mkZcFreq_ > 0.0 && std::abs (f - mkZcFreq_) < 0.1 * mkZcFreq_) ? mkZcSteady_ + 1 : 0;
                 mkZcFreq_ = (mkZcFreq_ > 0.0) ? mkZcFreq_ + 0.3 * (f - mkZcFreq_) : f;
                 mkZcCount_ = 0;
-                // Gate experiment: the arming latch is set only here, by a
-                // fresh full-cycle crossing measured while the input gate
-                // is open. The held frequency estimate alone never arms:
-                // it survives silence and definition switches, so arming
-                // from it would carry a stale "was fast" across a gap.
-                if (gateOpen_ && mkZcFreq_ > 0.8 * table_->def().resolution)
+                // Gate experiment: the arming latch is set only here, from
+                // the raw period of a fresh full-cycle crossing that was
+                // completed entirely inside the current section (its start
+                // crossing was also in-section: mkSigPeriodValid_). The
+                // smoothed estimate never arms: it inherits the pre-gap
+                // value across silence and definition switches, so a
+                // crossing that spans a gap can read 0.88x smoothed while
+                // its own measured period is 0.02x.
+                if (mkSigPeriodValid_ && gateOpen_ && f > 0.8 * table_->def().resolution)
                     mkSigWasFast_ = true;
+                mkSigPeriodValid_ = gateOpen_;
             }
         }
         if (double (mkZcCount_) > 0.05 * sr_)
