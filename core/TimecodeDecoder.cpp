@@ -1099,16 +1099,15 @@ double TimecodeDecoder::mkGateRatio (unsigned long long sample, double tSec, dou
     }
     const int sustain = std::max (1, int (cfg.sustainMs * 0.001 * sr_)); // sustain in samples
     const double zcSpeed = mkZcFreq_ / res;
-    if (! gateOpen_ && ! mkSigGate_)
+    if (! mkSigGate_ && (! gateOpen_ || double (mkZcCount_) > sr_ / (0.05 * res)))
     {
-        // A closed input gate ends the section even in the normal band:
-        // drop the arming history, so after a reopen the gate can only
+        // A closed input gate, or a carrier gap in the normal band (no
+        // full-cycle crossing for one period at the 0.05x floor), ends
+        // the section: drop the arming history, so the gate can only
         // re-arm on fresh crossings that confirm 0.8x again.
         mkSigWasFast_ = false;
         mkSigLowCount_ = 0;
     }
-    if (zcSpeed > 0.8)
-        mkSigWasFast_ = true;
     if (! mkSigGate_)
     {
         if (sample >= mkSigCoolUntil_ && gateOpen_ && mkSigWasFast_)
@@ -1229,6 +1228,13 @@ void TimecodeDecoder::mk2FrontEnd (double& l0, double& r0) noexcept
                 mkZcSteady_ = (mkZcFreq_ > 0.0 && std::abs (f - mkZcFreq_) < 0.1 * mkZcFreq_) ? mkZcSteady_ + 1 : 0;
                 mkZcFreq_ = (mkZcFreq_ > 0.0) ? mkZcFreq_ + 0.3 * (f - mkZcFreq_) : f;
                 mkZcCount_ = 0;
+                // Gate experiment: the arming latch is set only here, by a
+                // fresh full-cycle crossing measured while the input gate
+                // is open. The held frequency estimate alone never arms:
+                // it survives silence and definition switches, so arming
+                // from it would carry a stale "was fast" across a gap.
+                if (gateOpen_ && mkZcFreq_ > 0.8 * table_->def().resolution)
+                    mkSigWasFast_ = true;
             }
         }
         if (double (mkZcCount_) > 0.05 * sr_)
