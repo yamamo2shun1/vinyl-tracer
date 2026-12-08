@@ -216,6 +216,7 @@ private:
     unsigned long long mkSigGateOn_ = 0;      // sample the signal gate turned on
     int    mkSigLowCount_ = 0;                // consecutive samples meeting the start condition
     int    mkSigEndCount_ = 0;                // consecutive samples meeting the end condition
+    int    mkSigLossCount_ = 0;               // consecutive samples with the carrier lost while gated
     bool   mkSigSawFast_ = false;             // zcSpeed exceeded 1.5x while gated (peak latch)
     bool   mkSigWasFast_ = false;             // zcSpeed exceeded 0.8x since reset (arming latch)
     unsigned long long mkSigCoolUntil_ = 0;   // re-arm guard after a gate-off

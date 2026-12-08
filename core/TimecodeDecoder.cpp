@@ -42,9 +42,13 @@ struct GateCfg
         debug = d ? std::atoi (d) : 0;
         trig = gateEnv ("VT_GATE_TRIG", 0.4);       // signal-mode start threshold (x units)
         sustainMs = gateEnv ("VT_GATE_SUSTAIN_MS", 1.0); // signal-mode sustain (ms)
+        maxMs = gateEnv ("VT_GATE_MAX_MS", 300.0);   // failsafe: longest a gate may stay on (ms)
+        lossMs = gateEnv ("VT_GATE_LOSS_MS", 5.0);   // failsafe: carrier-loss sustain before release (ms)
     }
     double trig = 0.4;
     double sustainMs = 1.0;
+    double maxMs = 300.0;
+    double lossMs = 5.0;
 };
 inline const GateCfg& gateCfg() { static const GateCfg cfg; return cfg; }
 constexpr double kTwoPi        = 6.283185307179586;
@@ -244,7 +248,7 @@ void TimecodeDecoder::reset()
     for (auto& r : refLevel_) r[0] = r[1] = 1.f;
     mkC_ = mkD_ = mkOffEst_ = 0.0;
     mkGateSamples_ = 0;
-    mkSigGate_ = false; mkSigGateOn_ = 0; mkSigLowCount_ = 0; mkSigEndCount_ = 0;
+    mkSigGate_ = false; mkSigGateOn_ = 0; mkSigLowCount_ = 0; mkSigEndCount_ = 0; mkSigLossCount_ = 0;
     mkSigSawFast_ = false; mkSigWasFast_ = false; mkSigCoolUntil_ = 0;
     mkZcPos_ = false;
     mkZcCount_ = 0;
@@ -1064,9 +1068,14 @@ void TimecodeDecoder::fastRead (float amplitude, int dir, double rel, double abs
 //   end:   hold150 (default) = 150 ms after the gate turned on;
 //          peak110 = zcSpeed back below 1.1x, sustained 1 ms, after it
 //          exceeded 1.5x while gated (the reverse peak has passed);
-//          fwd05   = decoder speed forward past 0.5x (speedNow_ < -0.5,
-//          the tracker's internal sign is negative going forward),
+//          fwd05   = direction-corrected decoder speed forward past 0.5x
+//          (dirSign_ * speedNow_ > 0.5, as for the output speed),
 //          sustained 1 ms.
+//   Failsafe releases in every end mode: the input gate closing, the
+//   carrier lost for VT_GATE_LOSS_MS (default 5 ms), or the gate lasting
+//   VT_GATE_MAX_MS (default 300 ms). A gate-close / carrier release also
+//   clears the arming latch, so a new section must re-earn it; reset()
+//   (including a table switch) clears all gate state.
 // A 200 ms re-arm guard follows every gate-off. Called once per sample from
 // mk2FrontEnd, after the zero-crossing update, so mkZcFreq_ is current;
 // speedNow_ is the previous sample's value (1 sample of lag).
@@ -1095,6 +1104,7 @@ double TimecodeDecoder::mkGateRatio (unsigned long long sample, double tSec, dou
                 mkSigGate_ = true;
                 mkSigGateOn_ = sample;
                 mkSigEndCount_ = 0;
+                mkSigLossCount_ = 0;
                 mkSigSawFast_ = false;
                 if (cfg.debug)
                     std::fprintf (stderr, "[gate] ON  sample %llu t=%.5f zc=%.3f\n", sample, tSec, zcSpeed);
@@ -1107,20 +1117,35 @@ double TimecodeDecoder::mkGateRatio (unsigned long long sample, double tSec, dou
     if (zcSpeed > 1.5)
         mkSigSawFast_ = true;
     bool end = false;
+    bool clearArm = false; // a failsafe release starts a new section: re-take the arming history
     const char* why = "";
-    if (cfg.end == 0) // hold150
+    // Failsafe releases (review P1): never wait for a forward return that may
+    // never come (stop, needle lift, sustained reverse, definition switch is
+    // handled by reset() clearing all gate state).
+    if (! gateOpen_) { end = true; why = "gateclose"; clearArm = true; }
+    else if (sample - mkSigGateOn_ >= (unsigned long long) (cfg.maxMs * 0.001 * sr_)) { end = true; why = "maxtime"; }
+    else
+    {
+        const int lossSustain = std::max (1, int (cfg.lossMs * 0.001 * sr_));
+        mkSigLossCount_ = (mkZcFreq_ <= 0.05 * res) ? mkSigLossCount_ + 1 : 0;
+        if (mkSigLossCount_ >= lossSustain) { end = true; why = "carrier"; clearArm = true; }
+    }
+    if (! end && cfg.end == 0) // hold150
     {
         if (sample - mkSigGateOn_ >= (unsigned long long) (0.15 * sr_)) { end = true; why = "hold150"; }
     }
-    else if (cfg.end == 1) // peak110
+    else if (! end && cfg.end == 1) // peak110
     {
         const bool back = mkSigSawFast_ && mkZcFreq_ < 1.1 * res;
         mkSigEndCount_ = back ? mkSigEndCount_ + 1 : 0;
         if (mkSigEndCount_ >= sustain) { end = true; why = "peak110"; }
     }
-    else // fwd05
+    else if (! end) // fwd05
     {
-        const bool fwd = speedNow_ < -0.5;
+        // Direction-corrected forward speed (review P2): the output speed is
+        // dirSign_ * speedNow_; the internal sign alone flips with the
+        // detected channel/direction configuration.
+        const bool fwd = dirSign_ * speedNow_ > 0.5;
         mkSigEndCount_ = fwd ? mkSigEndCount_ + 1 : 0;
         if (mkSigEndCount_ >= sustain) { end = true; why = "fwd05"; }
     }
@@ -1128,6 +1153,8 @@ double TimecodeDecoder::mkGateRatio (unsigned long long sample, double tSec, dou
     {
         mkSigGate_ = false;
         mkSigLowCount_ = 0;
+        mkSigLossCount_ = 0;
+        if (clearArm) mkSigWasFast_ = false;
         mkSigCoolUntil_ = sample + (unsigned long long) (0.2 * sr_);
         if (cfg.debug)
             std::fprintf (stderr, "[gate] OFF sample %llu t=%.5f (%s, on %.5fs)\n",
