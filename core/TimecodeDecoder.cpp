@@ -230,6 +230,12 @@ void TimecodeDecoder::setTable (const LfsrTable* table)
     unit_ = table_ != nullptr ? table_->def().resolution / 1000.0 : 1.0;
     mkCandOn_ = mkLastOn_ = mkReversed_ = false;
     mkVSign_ = 0;
+    // A definition switch starts a new section for the gate experiment too:
+    // the plugin's side switch calls setTable() without reset(), so the
+    // gate state and its arming history are cleared here, not only in
+    // reset() (which calls setTable() last, so this stays consistent).
+    mkSigGate_ = false; mkSigGateOn_ = 0; mkSigLowCount_ = 0; mkSigEndCount_ = 0; mkSigLossCount_ = 0;
+    mkSigSawFast_ = false; mkSigWasFast_ = false; mkSigCoolUntil_ = 0;
 }
 
 void TimecodeDecoder::reset()
@@ -1074,8 +1080,10 @@ void TimecodeDecoder::fastRead (float amplitude, int dir, double rel, double abs
 //   Failsafe releases in every end mode: the input gate closing, the
 //   carrier lost for VT_GATE_LOSS_MS (default 5 ms), or the gate lasting
 //   VT_GATE_MAX_MS (default 300 ms). A gate-close / carrier release also
-//   clears the arming latch, so a new section must re-earn it; reset()
-//   (including a table switch) clears all gate state.
+//   clears the arming latch, so a new section must re-earn it, and the
+//   latch is also dropped whenever the input gate closes in the normal
+//   band. setTable() clears all gate state, so a definition switch
+//   releases the gate immediately.
 // A 200 ms re-arm guard follows every gate-off. Called once per sample from
 // mk2FrontEnd, after the zero-crossing update, so mkZcFreq_ is current;
 // speedNow_ is the previous sample's value (1 sample of lag).
@@ -1091,6 +1099,14 @@ double TimecodeDecoder::mkGateRatio (unsigned long long sample, double tSec, dou
     }
     const int sustain = std::max (1, int (cfg.sustainMs * 0.001 * sr_)); // sustain in samples
     const double zcSpeed = mkZcFreq_ / res;
+    if (! gateOpen_ && ! mkSigGate_)
+    {
+        // A closed input gate ends the section even in the normal band:
+        // drop the arming history, so after a reopen the gate can only
+        // re-arm on fresh crossings that confirm 0.8x again.
+        mkSigWasFast_ = false;
+        mkSigLowCount_ = 0;
+    }
     if (zcSpeed > 0.8)
         mkSigWasFast_ = true;
     if (! mkSigGate_)
@@ -1127,7 +1143,15 @@ double TimecodeDecoder::mkGateRatio (unsigned long long sample, double tSec, dou
     else
     {
         const int lossSustain = std::max (1, int (cfg.lossMs * 0.001 * sr_));
-        mkSigLossCount_ = (mkZcFreq_ <= 0.05 * res) ? mkSigLossCount_ + 1 : 0;
+        // Carrier loss from the frequency estimate OR from the elapsed
+        // time since the last full-cycle crossing: the estimate itself is
+        // only zeroed after 50 ms without a crossing, which would delay
+        // this release by that much. One full period at the 0.05x floor
+        // (8 ms on Mk2) without a crossing already means the carrier is
+        // gone; a live dip stays well inside it (about 3.3 ms at 0.12x).
+        const bool lost = mkZcFreq_ <= 0.05 * res
+                       || double (mkZcCount_) > sr_ / (0.05 * res);
+        mkSigLossCount_ = lost ? mkSigLossCount_ + 1 : 0;
         if (mkSigLossCount_ >= lossSustain) { end = true; why = "carrier"; clearArm = true; }
     }
     if (! end && cfg.end == 0) // hold150
